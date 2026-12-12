@@ -34,7 +34,7 @@ jobs:
     env:
       SDK_VERSION: "^9.3.1"
       CLI_VERSION: "0.8.4"
-      DEVICES: "fr265 fr965 fr970 fenix847mm epix2pro47mm venu3 venux1 vivoactive6"
+      DEVICES: "fr165m fr265 fr965 fr970 fenix847mm epix2pro47mm venu3 venux1 vivoactive6"
     steps:
       - name: Check configuration
         id: cfg
