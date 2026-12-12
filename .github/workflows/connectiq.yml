@@ -100,7 +100,7 @@ jobs:
           view="$(connect-iq-sdk-manager agreement view 2>&1 || true)"
           hash="$(printf '%s' "$view" | grep -oiE '[0-9a-f]{32,}' | tail -1)"
           [ -n "$hash" ] || { echo "Could not read the licence hash"; printf '%s\n' "$view" | tail -5; exit 1; }
-          connect-iq-sdk-manager agreement accept --acceptance-hash="$hash"
+          connect-iq-sdk-manager agreement accept --agreement-hash="$hash"
           if [ "$CACHE_HIT" != "true" ]; then
             connect-iq-sdk-manager login
           fi
