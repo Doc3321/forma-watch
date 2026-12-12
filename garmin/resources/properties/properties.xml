@@ -1,0 +1,4 @@
+<properties>
+    <!-- Where the watch talks to FORMA. Change it in Connect IQ app settings only for a self-hosted server. -->
+    <property id="ServerUrl" type="string">__FORMA_SERVER__</property>
+</properties>

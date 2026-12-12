@@ -1,0 +1,156 @@
+name: Connect IQ
+
+# Builds the FORMA Garmin app (garmin/) with Connect IQ SDK 9.3.x: one .prg per representative device plus the
+# store package (.iq). Skips cleanly, with a notice, until the signing key and Garmin login are configured.
+#
+# Secrets:
+#   GARMIN_DEV_KEY       base64 of the developer key (RSA 4096, PKCS#8 DER). Required to build anything.
+#   CIQ_AGREEMENT_HASH   acceptance hash of the Connect IQ SDK licence (`connect-iq-sdk-manager agreement view`).
+#   GARMIN_USERNAME      Garmin account used to download device definitions (Garmin serves them only after login).
+#   GARMIN_PASSWORD      Its password. The account must not use two-step verification.
+#   FORMA_URL            https://<FORMA host>, injected at build time (kept out of the public build repo).
+# Device definitions are cached, so the login only happens when the device list in manifest.xml changes.
+
+on:
+  push:
+    branches: [main]
+    paths: ["garmin/**", ".github/workflows/connectiq.yml"]
+  pull_request:
+    paths: ["garmin/**", ".github/workflows/connectiq.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connectiq-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SDK_VERSION: "^9.3.1"
+      CLI_VERSION: "0.8.4"
+      DEVICES: "fr265 fr965 fr970 fenix847mm epix2pro47mm venu3 venux1 vivoactive6"
+    steps:
+      - name: Check configuration
+        id: cfg
+        env:
+          DEV_KEY: ${{ secrets.GARMIN_DEV_KEY }}
+          AGREEMENT: ${{ secrets.CIQ_AGREEMENT_HASH }}
+          GUSER: ${{ secrets.GARMIN_USERNAME }}
+          GPASS: ${{ secrets.GARMIN_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$DEV_KEY" ] || missing="$missing GARMIN_DEV_KEY"
+          [ -n "$AGREEMENT" ] || missing="$missing CIQ_AGREEMENT_HASH"
+          [ -n "$GUSER" ] || missing="$missing GARMIN_USERNAME"
+          [ -n "$GPASS" ] || missing="$missing GARMIN_PASSWORD"
+          if [ -n "$missing" ]; then
+            msg="Connect IQ build skipped: missing secrets:$missing. See docs/garmin-watch.md (CI)."
+            echo "::notice title=Connect IQ build skipped::$msg"
+            echo "### Connect IQ build skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.ready == 'true'
+
+      - uses: actions/setup-java@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install connect-iq-sdk-manager
+        if: steps.cfg.outputs.ready == 'true'
+        run: |
+          set -euo pipefail
+          url="https://github.com/lindell/connect-iq-sdk-manager-cli/releases/download/v${CLI_VERSION}/connect-iq-sdk-manager-cli_${CLI_VERSION}_Linux_x86_64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/ciqcli"
+          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/ciqcli"
+          bin=$(find "$RUNNER_TEMP/ciqcli" -type f -name 'connect-iq-sdk-manager*' -perm -u+x | head -1)
+          test -n "$bin"
+          install -m 0755 "$bin" /usr/local/bin/connect-iq-sdk-manager
+          connect-iq-sdk-manager --version || true
+
+      - name: Restore device definitions
+        if: steps.cfg.outputs.ready == 'true'
+        id: devices
+        uses: actions/cache@v4
+        with:
+          path: ~/.Garmin/ConnectIQ/Devices
+          key: ciq-devices-${{ hashFiles('garmin/manifest.xml') }}
+
+      - name: Install SDK and devices
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          AGREEMENT: ${{ secrets.CIQ_AGREEMENT_HASH }}
+          GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
+          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+          CACHE_HIT: ${{ steps.devices.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          connect-iq-sdk-manager agreement accept --acceptance-hash="$AGREEMENT"
+          if [ "$CACHE_HIT" != "true" ]; then
+            connect-iq-sdk-manager login
+          fi
+          connect-iq-sdk-manager sdk set "$SDK_VERSION"
+          echo "$(connect-iq-sdk-manager sdk current-path --bin)" >> "$GITHUB_PATH"
+          if [ "$CACHE_HIT" != "true" ]; then
+            connect-iq-sdk-manager device download --manifest=garmin/manifest.xml
+          fi
+
+      - name: Inject server address
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          FORMA_URL: ${{ secrets.FORMA_URL }}
+        run: |
+          set -euo pipefail
+          [ -n "$FORMA_URL" ] || { echo "Missing secret FORMA_URL"; exit 1; }
+          grep -rl "__FORMA_SERVER__" garmin | xargs sed -i "s#__FORMA_SERVER__#${FORMA_URL}#g"
+
+      - name: Write signing key
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          DEV_KEY: ${{ secrets.GARMIN_DEV_KEY }}
+        run: |
+          umask 077
+          printf '%s' "$DEV_KEY" | base64 -d > "$RUNNER_TEMP/developer_key.der"
+
+      - name: Build device apps
+        if: steps.cfg.outputs.ready == 'true'
+        working-directory: garmin
+        run: |
+          set -euo pipefail
+          monkeyc --version
+          mkdir -p bin
+          for d in $DEVICES; do
+            echo "::group::$d"
+            monkeyc -d "$d" -f monkey.jungle -o "bin/forma-$d.prg" -y "$RUNNER_TEMP/developer_key.der" -l 0 -w
+            echo "::endgroup::"
+          done
+
+      - name: Package for the Connect IQ store
+        if: steps.cfg.outputs.ready == 'true'
+        working-directory: garmin
+        run: monkeyc -e -r -f monkey.jungle -o bin/forma.iq -y "$RUNNER_TEMP/developer_key.der" -l 0 -w
+
+      - name: Remove signing key
+        if: always() && steps.cfg.outputs.ready == 'true'
+        run: rm -f "$RUNNER_TEMP/developer_key.der"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          name: forma-connectiq-${{ github.sha }}
+          path: |
+            garmin/bin/*.prg
+            garmin/bin/*.iq
+          if-no-files-found: error
+          retention-days: 30
