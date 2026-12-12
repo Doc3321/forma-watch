@@ -5,7 +5,8 @@ name: Connect IQ
 #
 # Secrets:
 #   GARMIN_DEV_KEY       base64 of the developer key (RSA 4096, PKCS#8 DER). Required to build anything.
-#   CIQ_AGREEMENT_HASH   acceptance hash of the Connect IQ SDK licence (`connect-iq-sdk-manager agreement view`).
+#   CIQ_LICENSE_ACCEPTED "yes" once the owner has read and accepted the Connect IQ SDK licence
+#                        (https://developer.garmin.com/connect-iq/sdk/). The current hash is read from the CLI.
 #   GARMIN_USERNAME      Garmin account used to download device definitions (Garmin serves them only after login).
 #   GARMIN_PASSWORD      Its password. The account must not use two-step verification.
 #   FORMA_URL            https://<FORMA host>, injected at build time (kept out of the public build repo).
@@ -39,13 +40,13 @@ jobs:
         id: cfg
         env:
           DEV_KEY: ${{ secrets.GARMIN_DEV_KEY }}
-          AGREEMENT: ${{ secrets.CIQ_AGREEMENT_HASH }}
+          ACCEPTED: ${{ secrets.CIQ_LICENSE_ACCEPTED }}
           GUSER: ${{ secrets.GARMIN_USERNAME }}
           GPASS: ${{ secrets.GARMIN_PASSWORD }}
         run: |
           missing=""
           [ -n "$DEV_KEY" ] || missing="$missing GARMIN_DEV_KEY"
-          [ -n "$AGREEMENT" ] || missing="$missing CIQ_AGREEMENT_HASH"
+          [ "$ACCEPTED" = "yes" ] || missing="$missing CIQ_LICENSE_ACCEPTED(=yes)"
           [ -n "$GUSER" ] || missing="$missing GARMIN_USERNAME"
           [ -n "$GPASS" ] || missing="$missing GARMIN_PASSWORD"
           if [ -n "$missing" ]; then
@@ -90,13 +91,16 @@ jobs:
       - name: Install SDK and devices
         if: steps.cfg.outputs.ready == 'true'
         env:
-          AGREEMENT: ${{ secrets.CIQ_AGREEMENT_HASH }}
           GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
           CACHE_HIT: ${{ steps.devices.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          connect-iq-sdk-manager agreement accept --acceptance-hash="$AGREEMENT"
+          # The owner accepted the licence (CIQ_LICENSE_ACCEPTED=yes); record that acceptance for the current text.
+          view="$(connect-iq-sdk-manager agreement view 2>&1 || true)"
+          hash="$(printf '%s' "$view" | grep -oiE '[0-9a-f]{32,}' | tail -1)"
+          [ -n "$hash" ] || { echo "Could not read the licence hash"; printf '%s\n' "$view" | tail -5; exit 1; }
+          connect-iq-sdk-manager agreement accept --acceptance-hash="$hash"
           if [ "$CACHE_HIT" != "true" ]; then
             connect-iq-sdk-manager login
           fi
